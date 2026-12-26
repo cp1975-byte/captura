@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::convert::{About, convert};
+use crate::convert::convert;
 use crate::gpu::Teacher;
 use crate::signal::{self, Heard, Signal};
 use crate::tonex::{Link, STOPPED};
@@ -60,7 +60,7 @@ pub struct Lost {
 
 pub struct Job {
     pub id: u64,
-    pub about: About,
+    pub name: String,
     source: Option<Source>,
     steps: usize,
     folder: PathBuf,
@@ -159,7 +159,7 @@ impl Shared {
 
 enum Ask {
     Show,
-    Take(About, usize, PathBuf),
+    Take(String, usize, PathBuf),
     Close,
 }
 
@@ -176,13 +176,13 @@ fn lock(m: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn add(shared: &Mutex<Shared>, queue: &Sender<u64>, source: Source, about: About, steps: usize, folder: PathBuf) {
+fn add(shared: &Mutex<Shared>, queue: &Sender<u64>, source: Source, name: String, steps: usize, folder: PathBuf) {
     let mut s = lock(shared);
     s.next += 1;
     let id = s.next;
     s.jobs.push(Job {
         id,
-        about,
+        name,
         source: Some(source),
         steps,
         folder,
@@ -225,9 +225,9 @@ impl Work {
         lock(&self.shared)
     }
 
-    pub fn add(&self, source: Source, about: About, steps: usize, folder: PathBuf) {
+    pub fn add(&self, source: Source, name: String, steps: usize, folder: PathBuf) {
         if let Some(q) = &self.queue {
-            add(&self.shared, q, source, about, steps, folder);
+            add(&self.shared, q, source, name, steps, folder);
         }
     }
 
@@ -273,8 +273,8 @@ impl Work {
     }
 
     /// Records what is chosen in the TONEX window right now, and queues it.
-    pub fn take(&self, about: About, steps: usize, folder: PathBuf) {
-        self.ask(Ask::Take(about, steps, folder));
+    pub fn take(&self, name: String, steps: usize, folder: PathBuf) {
+        self.ask(Ask::Take(name, steps, folder));
     }
 
     /// From now on NAM's own test signal is used too. What was recorded before keeps the one it had.
@@ -460,10 +460,10 @@ fn run_learning(shared: &Mutex<Shared>, recorded: Receiver<(u64, Sound)>) {
 }
 
 fn learn(teacher: &mut Teacher, shared: &Mutex<Shared>, id: u64, r: Sound) -> Result<crate::convert::Outcome, String> {
-    let (about, steps, folder, stop) = {
+    let (name, steps, folder, stop) = {
         let mut s = lock(shared);
         let j = s.job(id).ok_or(STOPPED)?;
-        (j.about.clone(), j.steps, j.folder.clone(), j.stop.clone())
+        (j.name.clone(), j.steps, j.folder.clone(), j.stop.clone())
     };
     if stop.load(Ordering::Relaxed) {
         return Err(STOPPED.into());
@@ -477,7 +477,7 @@ fn learn(teacher: &mut Teacher, shared: &Mutex<Shared>, id: u64, r: Sound) -> Re
         j.state = State::Learning;
         j.learning_since = Some(start);
     });
-    let out = convert(teacher, &r.signal, &heard, &about, &folder, steps, &stop, |at, error| {
+    let out = convert(teacher, &r.signal, &heard, &name, &folder, steps, &stop, |at, error| {
         change(shared, id, |j| {
             j.at = at;
             if error.is_finite() && j.curve.last().is_none_or(|c| error < c.1) {
@@ -528,7 +528,7 @@ fn run_live(shared: &Mutex<Shared>, plugin: Option<&Path>, asks: Receiver<Ask>, 
                 window = true;
                 Ok(())
             })(),
-            Some(Ask::Take(about, steps, folder)) => (|| {
+            Some(Ask::Take(name, steps, folder)) => (|| {
                 let l = link.as_mut().ok_or("Abre primeiro a janela do TONEX.")?;
                 let signal = {
                     let mut s = lock(shared);
@@ -538,8 +538,8 @@ fn run_live(shared: &Mutex<Shared>, plugin: Option<&Path>, asks: Receiver<Ask>, 
                 let bare = l.effects_off(leaving)?;
                 let (left, right) = l.play(&signal.all, leaving, &mut |p| lock(shared).live = Live::Recording(p))?;
                 signal::listen(&signal, &left, &right)?;
-                lock(shared).notice = Some((false, format!("“{}” gravado. Já podes escolher outro som.", about.name)));
-                add(shared, &queue, Source::Recorded(Sound { signal, left, right, bare }), about, steps, folder);
+                lock(shared).notice = Some((false, format!("“{}” gravado. Já podes escolher outro som.", name)));
+                add(shared, &queue, Source::Recorded(Sound { signal, left, right, bare }), name, steps, folder);
                 Ok(())
             })(),
         };
@@ -571,9 +571,9 @@ mod tests {
         let wav = dir.join("rec.wav");
         crate::wav::write(&wav, 48000, &rec).unwrap();
         let src = w.open_recording(&wav).unwrap();
-        w.add(src, About { name: "Teste".into(), ..Default::default() }, 24, dir.join("nova"));
-        w.add(Source::Preset("nada.txp".into()), About { name: "Sem TONEX".into(), ..Default::default() }, 24, dir.clone());
-        w.add(Source::Preset("nada.txp".into()), About::default(), 24, dir.clone());
+        w.add(src, "Teste".into(), 24, dir.join("nova"));
+        w.add(Source::Preset("nada.txp".into()), "Sem TONEX".into(), 24, dir.clone());
+        w.add(Source::Preset("nada.txp".into()), String::new(), 24, dir.clone());
         w.stop(3);
         let end = Instant::now() + Duration::from_secs(120);
         while !w.look().jobs.iter().all(|j| j.state.over()) && Instant::now() < end {
@@ -597,7 +597,7 @@ mod tests {
         let signal = w.look().signal.clone();
         let sound: Vec<f32> = signal.all.iter().map(|v| (v * 3.0).tanh() * 0.4).collect();
         for _ in 0..3 {
-            w.add(Source::Recorded(Sound { signal: signal.clone(), left: sound.clone(), right: sound.clone(), bare: true }), About::default(), 1_000_000, dir.clone());
+            w.add(Source::Recorded(Sound { signal: signal.clone(), left: sound.clone(), right: sound.clone(), bare: true }), String::new(), 1_000_000, dir.clone());
         }
         let end = Instant::now() + Duration::from_secs(60);
         while w.look().jobs[0].state != State::Learning && Instant::now() < end {

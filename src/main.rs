@@ -48,7 +48,7 @@ fn by_hand(a: &[String]) -> Result<(), String> {
     let steps = steps.parse().map_err(|_| "steps?")?;
     let mut teacher = if std::env::var_os("CAPTURA_CPU").is_some() { gpu::Teacher::processor() } else { gpu::Teacher::new() };
     println!("{} {:.1?}", teacher.card().unwrap_or("processor"), start.elapsed());
-    let done = convert::convert(&mut teacher, &s, &heard, &p.about(), std::path::Path::new(folder), steps, &stop, |at, e| {
+    let done = convert::convert(&mut teacher, &s, &heard, &p.name, std::path::Path::new(folder), steps, &stop, |at, e| {
         if e < last {
             last = e;
             println!("  {:3.0}% {e:.4} {:.0?}", at * 100.0, start.elapsed());

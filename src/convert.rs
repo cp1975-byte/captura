@@ -10,15 +10,6 @@ use crate::net::{Plan, Shape};
 use crate::signal::{self, Heard, RATE, Signal};
 use crate::tonex::STOPPED;
 
-/// What is written inside the file about the sound.
-#[derive(Clone, Default)]
-pub struct About {
-    pub name: String,
-    pub gear: String,
-    pub gear_type: Option<&'static str>,
-    pub tone_type: Option<&'static str>,
-}
-
 pub struct Outcome {
     pub path: PathBuf,
     /// 0 = identical.
@@ -26,7 +17,7 @@ pub struct Outcome {
 }
 
 /// Learns the sound and saves it. `tell` gets how far it is (0 to 1) and the best error so far.
-pub fn convert(teacher: &mut Teacher, s: &Signal, heard: &Heard, about: &About, folder: &Path, steps: usize, stop: &AtomicBool, mut tell: impl FnMut(f32, f32)) -> Result<Outcome, String> {
+pub fn convert(teacher: &mut Teacher, s: &Signal, heard: &Heard, name: &str, folder: &Path, steps: usize, stop: &AtomicBool, mut tell: impl FnMut(f32, f32)) -> Result<Outcome, String> {
     let shape = Shape::standard();
     let plan = Plan::new(steps);
     let test = (&s.all[s.test.clone()], &heard.mono[s.test.clone()]);
@@ -39,34 +30,24 @@ pub fn convert(teacher: &mut Teacher, s: &Signal, heard: &Heard, about: &About, 
     };
     let loud = shape.play(&w, &signal::noise(), plan.threads);
     let loudness = signal::loudness(&loud.iter().map(|v| v * gain).collect::<Vec<_>>());
-    let meta = metadata(about, loudness);
+    let meta = metadata(name, loudness);
     let file = shape.nam(&w, gain, RATE as f64, meta);
-    let path = free_name(folder, &about.name);
+    let path = free_name(folder, name);
     save(&path, &file)?;
     Ok(Outcome { path, error })
 }
 
-fn metadata(a: &About, loudness: f64) -> Value {
+fn metadata(name: &str, loudness: f64) -> Value {
     let t = unsafe {
         let mut t = std::mem::zeroed();
         windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
         t
     };
-    let mut m = json!({
+    json!({
         "date": {"year": t.wYear, "month": t.wMonth, "day": t.wDay, "hour": t.wHour, "minute": t.wMinute, "second": t.wSecond},
         "loudness": loudness,
-        "name": a.name,
-    });
-    if !a.gear.is_empty() {
-        m["gear_model"] = json!(a.gear);
-    }
-    if let Some(g) = a.gear_type {
-        m["gear_type"] = json!(g);
-    }
-    if let Some(g) = a.tone_type {
-        m["tone_type"] = json!(g);
-    }
-    m
+        "name": name,
+    })
 }
 
 /// Written next to the final place first, so a half-written file is never left behind.

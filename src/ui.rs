@@ -9,7 +9,7 @@ use eframe::egui::{
     self, Align, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
-use crate::convert::{About, nth_name};
+use crate::convert::nth_name;
 use crate::library::{self, Preset};
 use crate::signal;
 use crate::work::{Job, Live, Lost, PROCESSOR_PACE, Source, State, Work};
@@ -28,6 +28,8 @@ const ROW: f32 = 44.0;
 const WAITING: usize = 4;
 /// (name, learning steps)
 const QUALITY: [(&str, usize); 3] = [("Rápida", 800), ("Normal", 2000), ("Máxima", 6000)];
+
+const TXM: &str = "Só o próprio TONEX sabe ler um ficheiro .txm. Os passos estão ao fundo desta janela.";
 
 #[derive(Default)]
 struct Args {
@@ -132,9 +134,10 @@ fn settings_file() -> Option<PathBuf> {
 
 struct App {
     work: Work,
+    /// The files the person opened.
     presets: Vec<Preset>,
-    /// Preset files opened from outside the TONEX library.
-    extra: Vec<Preset>,
+    /// Names of the opened files that only TONEX itself can load (.txm), still to be recorded.
+    by_tonex: Vec<String>,
     /// For presets that came from an opened folder: the folder their file goes to, inside the chosen one.
     places: HashMap<PathBuf, PathBuf>,
     chosen: HashSet<PathBuf>,
@@ -159,8 +162,8 @@ impl App {
         let mut app = App {
             has_tonex: plugin.is_some(),
             work: Work::start(plugin, saved["pace"].as_f64().map_or(PROCESSOR_PACE, |p| p.clamp(0.001, 5.0) as f32), saved["card"].as_str().map(Into::into), nam.as_deref()),
-            presets: library::presets(),
-            extra: vec![],
+            presets: vec![],
+            by_tonex: vec![],
             places: HashMap::new(),
             chosen: HashSet::new(),
             search: String::new(),
@@ -202,20 +205,31 @@ impl App {
             match ext.as_str() {
                 "txp" if f.is_file() => {
                     let f = std::path::absolute(f).unwrap_or(f.clone());
-                    if !self.presets.iter().chain(&self.extra).any(|p| p.path == f) {
-                        self.extra.insert(0, library::from_file(&f));
+                    if !self.presets.iter().any(|p| p.path == f) {
+                        self.presets.insert(0, library::from_file(&f));
                     }
                     self.chosen.insert(f);
                     self.search.clear();
                 }
-                "txp" => self.say(true, format!("Não encontrei o ficheiro {}.", f.display())),
-                "txm" => self.say(
-                    true,
-                    "Um ficheiro .txm só pode ser aberto pelo próprio TONEX. Importa-o lá, escolhe-o na janela do TONEX e carrega em “Gravar este som”.",
-                ),
+                "txm" if f.is_file() => {
+                    self.bring_txm(f);
+                    self.say(false, TXM);
+                }
+                "txp" | "txm" => self.say(true, format!("Não encontrei o ficheiro {}.", f.display())),
                 "wav" => self.recording(f),
-                _ => self.say(true, "Só sei abrir presets do TONEX (.txp) e gravações do sinal de teste (.wav)."),
+                _ => self.say(true, "Só sei abrir ficheiros do TONEX (.txp e .txm)."),
             }
+        }
+    }
+
+    /// Only TONEX can load these, so they wait in the part of the window that goes through it.
+    fn bring_txm(&mut self, f: &Path) {
+        let name = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        if !self.by_tonex.contains(&name) {
+            self.by_tonex.push(name);
+        }
+        if self.live_name.is_empty() {
+            self.live_name = self.by_tonex[0].clone();
         }
     }
 
@@ -223,11 +237,19 @@ impl App {
     fn bring_folder(&mut self, folder: &Path) {
         let folder = std::path::absolute(folder).unwrap_or(folder.into());
         let (found, whole) = library::inside(&folder);
+        let (found, txm): (Vec<_>, Vec<_>) = found.into_iter().partition(|(p, _)| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("txp")));
+        for (f, _) in &txm {
+            self.bring_txm(f);
+        }
         if found.is_empty() {
-            self.say(true, "Não encontrei presets do TONEX (.txp) nessa pasta.");
+            if txm.is_empty() {
+                self.say(true, "Não encontrei ficheiros do TONEX (.txp ou .txm) nessa pasta.");
+            } else {
+                self.say(false, TXM);
+            }
             return;
         }
-        let known: HashMap<PathBuf, String> = self.presets.iter().chain(&self.extra).map(|p| (p.path.clone(), p.name.clone())).collect();
+        let known: HashMap<PathBuf, String> = self.presets.iter().map(|p| (p.path.clone(), p.name.clone())).collect();
         let mut new = vec![];
         let mut same: HashMap<PathBuf, usize> = HashMap::new();
         let (mut ready, mut done) = (0, 0);
@@ -251,15 +273,18 @@ impl App {
             }
             self.places.insert(path, place);
         }
-        self.extra.splice(0..0, new);
+        self.presets.splice(0..0, new);
         self.search.clear();
         let name = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy();
-        let mut text = format!("Pasta “{name}”: {}.", count(ready, "preset escolhido", "presets escolhidos"));
+        let mut text = format!("Pasta “{name}”: {}.", count(ready, "ficheiro escolhido", "ficheiros escolhidos"));
         if done > 0 {
             text += &format!(" {} já com ficheiro .nam no destino, por isso {} por escolher.", count(done, "está", "estão"), if done == 1 { "ficou" } else { "ficaram" });
         }
+        if !txm.is_empty() {
+            text += &format!(" Há também {} .txm, que só {} pelo TONEX: vê ao fundo.", count(txm.len(), "ficheiro", "ficheiros"), if txm.len() == 1 { "passa" } else { "passam" });
+        }
         if !whole {
-            text += " A pasta é demasiado grande e só li uma parte. Abre uma mais pequena.";
+            text +=" A pasta é demasiado grande e só li uma parte. Abre uma mais pequena.";
         }
         self.say(!whole, text);
     }
@@ -285,7 +310,7 @@ impl App {
         match self.work.open_recording(f) {
             Ok(source) => {
                 let name = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                self.work.add(source, About { name, ..Default::default() }, self.steps(), self.folder.clone());
+                self.work.add(source, name, self.steps(), self.folder.clone());
             }
             Err(e) => self.say(true, e),
         }
@@ -296,55 +321,61 @@ impl App {
     }
 
     fn convert(&mut self) {
-        for p in self.extra.iter().chain(&self.presets).filter(|p| self.chosen.contains(&p.path)) {
+        for p in self.presets.iter().filter(|p| self.chosen.contains(&p.path)) {
             let folder = self.places.get(&p.path).map_or_else(|| self.folder.clone(), |at| self.folder.join(at));
-            self.work.add(Source::Preset(p.path.clone()), p.about(), self.steps(), folder);
+            self.work.add(Source::Preset(p.path.clone()), p.name.clone(), self.steps(), folder);
         }
         self.chosen.clear();
     }
 
     fn list(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Os teus presets").font(head(18.0)).color(INK));
+            ui.label(RichText::new("Ficheiros a converter").font(head(18.0)).color(INK));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Atualizar").on_hover_text("Volta a ler os presets guardados no TONEX").clicked() {
-                    self.presets = library::presets();
-                    let known: HashSet<_> = self.presets.iter().chain(&self.extra).map(|p| p.path.clone()).collect();
-                    self.chosen.retain(|c| known.contains(c));
+                let any = !self.presets.is_empty() || !self.by_tonex.is_empty();
+                if any && ui.button("Esvaziar").on_hover_text("Tira os ficheiros que abriste. Não apaga nada do computador.").clicked() {
+                    self.presets.clear();
+                    if !self.by_tonex.is_empty() {
+                        self.by_tonex.clear();
+                        self.live_name.clear();
+                    }
+                    self.places.clear();
+                    self.chosen.clear();
+                    self.search.clear();
                 }
             });
         });
         ui.horizontal(|ui| {
-            if ui.button("Abrir uma pasta").on_hover_text("Escolhe todos os presets da pasta e das pastas dentro dela. Também a podes largar em cima desta janela.").clicked()
+            if ui.button("Abrir ficheiros").clicked()
+                && let Some(f) = rfd::FileDialog::new().set_parent(frame).add_filter("Ficheiros do TONEX", &["txp", "txm"]).pick_files()
+            {
+                self.bring(&f);
+            }
+            if ui.button("Abrir uma pasta").on_hover_text("Escolhe todos os ficheiros da pasta e das pastas dentro dela. Também a podes largar em cima desta janela.").clicked()
                 && let Some(f) = rfd::FileDialog::new().set_parent(frame).pick_folder()
             {
                 self.bring(&[f]);
             }
-            if ui.button("Abrir ficheiros .txp").clicked()
-                && let Some(f) = rfd::FileDialog::new().set_parent(frame).add_filter("Preset do TONEX", &["txp"]).pick_files()
-            {
-                self.bring(&f);
-            }
         });
-        ui.add(
-            egui::TextEdit::singleline(&mut self.search)
-                .hint_text("Procurar por nome, tipo ou equipamento")
-                .desired_width(f32::INFINITY)
-                .margin(Margin::symmetric(10, 7)),
-        );
+        if self.presets.is_empty() {
+            ui.add_space(24.0);
+            ui.label(RichText::new("Abre ficheiros .txp ou uma pasta com eles, ou larga-os em cima desta janela.").color(SOFT));
+            return;
+        }
+        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Procurar por nome").desired_width(f32::INFINITY).margin(Margin::symmetric(10, 7)));
         let words: Vec<String> = self.search.to_lowercase().split_whitespace().map(Into::into).collect();
+        let place = |p: &Preset| self.places.get(&p.path).map(|at| at.display().to_string()).unwrap_or_default();
         let shown: Vec<&Preset> = self
-            .extra
+            .presets
             .iter()
-            .chain(&self.presets)
             .filter(|p| {
-                let all = format!("{} {} {}", p.name, p.kind, p.gear).to_lowercase();
+                let all = format!("{} {}", p.name, place(p)).to_lowercase();
                 words.iter().all(|w| all.contains(w.as_str()))
             })
             .collect();
         ui.horizontal(|ui| {
             let n = self.chosen.len();
-            let text = if n == 0 { count(shown.len(), "preset", "presets") } else { count(n, "escolhido", "escolhidos") };
+            let text = if n == 0 { count(shown.len(), "ficheiro", "ficheiros") } else { count(n, "escolhido", "escolhidos") };
             ui.label(RichText::new(text).color(SOFT));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add_enabled(n > 0, egui::Button::new("Limpar").frame(false)).clicked() {
@@ -358,21 +389,14 @@ impl App {
         });
         if shown.is_empty() {
             ui.add_space(24.0);
-            ui.label(
-                RichText::new(if !words.is_empty() {
-                    "Nenhum preset com essas palavras."
-                } else {
-                    "Não encontrei presets do TONEX nos teus documentos. Abre um ficheiro .txp, ou usa a janela do TONEX aqui ao lado."
-                })
-                .color(SOFT),
-            );
+            ui.label(RichText::new("Nenhum ficheiro com essas palavras.").color(SOFT));
             return;
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, ROW, shown.len(), |ui, range| {
             for p in &shown[range] {
                 let on = self.chosen.contains(&p.path);
-                if preset_row(ui, p, on) {
+                if preset_row(ui, &p.name, &place(p), on) {
                     if on {
                         self.chosen.remove(&p.path);
                     } else {
@@ -423,7 +447,7 @@ impl App {
             let hint = if !self.has_tonex {
                 "Não encontrei o TONEX instalado neste computador.".into()
             } else if n == 0 {
-                "Escolhe um ou mais presets na lista.".into()
+                if self.presets.is_empty() { "Abre primeiro um ficheiro .txp." } else { "Escolhe um ou mais ficheiros na lista." }.into()
             } else {
                 let with = match card.as_deref() {
                     None => "",
@@ -456,10 +480,16 @@ impl App {
 
     fn live(&mut self, ui: &mut Ui) {
         let live = self.work.look().live.clone();
-        ui.label(RichText::new("Um som que não está na lista").font(head(18.0)).color(INK));
+        if let Some(next) = self.by_tonex.first() {
+            let more = match self.by_tonex.len() - 1 {
+                0 => String::new(),
+                n => format!(" Depois {} mais {n}.", if n == 1 { "falta" } else { "faltam" }),
+            };
+            ui.label(RichText::new(format!("A seguir: {next}.txm.{more}")).font(semi(14.5)).color(INK));
+        }
         match live {
             Live::Closed => {
-                ui.label(RichText::new("Abre o TONEX, escolhe qualquer captura ou preset e grava. Os efeitos do TONEX são desligados sozinhos, só fica a captura.").color(SOFT));
+                ui.label(RichText::new("Só o TONEX sabe ler um .txm. Importa-o no TONEX, abre-o a partir daqui, escolhe esse som e grava. Os efeitos são desligados sozinhos, só fica a captura.").color(SOFT));
                 if ui.add_enabled(self.has_tonex, egui::Button::new("Abrir o TONEX")).clicked() {
                     self.work.show_window();
                 }
@@ -481,8 +511,11 @@ impl App {
                     if hot_button(ui, "Gravar este som", true) {
                         let name = self.live_name.trim();
                         let name = if name.is_empty() { "Som do TONEX" } else { name }.to_string();
-                        self.work.take(About { name, ..Default::default() }, self.steps(), self.folder.clone());
-                        self.live_name.clear();
+                        self.work.take(name, self.steps(), self.folder.clone());
+                        if !self.by_tonex.is_empty() {
+                            self.by_tonex.remove(0);
+                        }
+                        self.live_name = self.by_tonex.first().cloned().unwrap_or_default();
                     }
                     if !window && ui.button("Mostrar o TONEX").clicked() {
                         self.work.show_window();
@@ -660,9 +693,13 @@ impl eframe::App for App {
                     self.settings(ui, frame);
                     self.queue(ui);
                     ui.add_space(14.0);
-                    self.live(ui);
-                    ui.add_space(6.0);
-                    self.by_hand(ui, frame);
+                    // Out of the way until a file needs it.
+                    let needed = !self.by_tonex.is_empty() || self.work.look().live != Live::Closed;
+                    egui::CollapsingHeader::new(RichText::new("Ficheiros .txm, ou um .txp que não abra").color(SOFT)).open(needed.then_some(true)).show(ui, |ui| {
+                        self.live(ui);
+                        ui.add_space(6.0);
+                        self.by_hand(ui, frame);
+                    });
                 });
             });
         });
@@ -671,7 +708,7 @@ impl eframe::App for App {
             let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
             let r = ctx.content_rect();
             p.rect_filled(r, 0, INK.gamma_multiply(0.85));
-            p.text(r.center(), egui::Align2::CENTER_CENTER, "Larga aqui os presets .txp ou a pasta deles", head(26.0), SHEET);
+            p.text(r.center(), egui::Align2::CENTER_CENTER, "Larga aqui os ficheiros do TONEX ou a pasta deles", head(26.0), SHEET);
         }
         if self.asking_to_leave {
             egui::Modal::new(egui::Id::unique("leave")).show(&ctx, |ui| {
@@ -790,9 +827,9 @@ fn bar(ui: &mut Ui, at: f32) {
     ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * at.clamp(0.0, 1.0), r.height())), 2, HOT);
 }
 
-fn preset_row(ui: &mut Ui, p: &Preset, on: bool) -> bool {
+fn preset_row(ui: &mut Ui, name: &str, place: &str, on: bool) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &p.name));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, name));
     let r = r.with_max_x(r.max.x - 8.0);
     let paint = ui.painter();
     if on || resp.hovered() {
@@ -809,17 +846,14 @@ fn preset_row(ui: &mut Ui, p: &Preset, on: bool) -> bool {
     } else {
         paint.rect_stroke(c, 3, Stroke::new(1.0, SOFT), StrokeKind::Inside);
     }
-    let kind = one_line(ui, &p.kind, body(12.5), SOFT, 130.0);
     let x = c.max.x + 12.0;
-    let right = r.max.x - 10.0;
-    let width = right - kind.size().x - 12.0 - x;
-    paint.galley(pos2(right - kind.size().x, r.center().y - kind.size().y / 2.0), kind, SOFT);
-    let name = one_line(ui, &p.name, semi(14.5), INK, width);
-    if p.gear.is_empty() {
+    let width = r.max.x - 10.0 - x;
+    let name = one_line(ui, name, semi(14.5), INK, width);
+    if place.is_empty() {
         paint.galley(pos2(x, r.center().y - name.size().y / 2.0), name, INK);
     } else {
         paint.galley(pos2(x, r.min.y + 3.0), name, INK);
-        paint.galley(pos2(x, r.min.y + 22.0), one_line(ui, &p.gear, body(12.5), SOFT, width), SOFT);
+        paint.galley(pos2(x, r.min.y + 22.0), one_line(ui, place, body(12.5), SOFT, width), SOFT);
     }
     resp.clicked()
 }
@@ -875,7 +909,7 @@ fn job_row(ui: &mut Ui, j: &Job, pace: f32) -> bool {
                 curve(ui, j);
             }
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                let name = one_line(ui, &j.about.name, semi(15.5), INK, ui.available_width());
+                let name = one_line(ui, &j.name, semi(15.5), INK, ui.available_width());
                 ui.label(name);
                 let (text, color) = match &j.state {
                     State::Waiting => ("À espera".into(), SOFT),

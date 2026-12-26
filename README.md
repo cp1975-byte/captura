@@ -16,11 +16,13 @@ rede NAM a soar igual. Não lê nem desbloqueia o interior dos ficheiros do TONE
 
 ## Como usar
 
-1. Escolhe presets na lista, ou abre uma pasta inteira de ficheiros `.txp`.
+1. Abre ficheiros `.txp` ou uma pasta com eles, ou larga-os em cima da janela.
 2. Escolhe a qualidade e carrega em “Converter”.
 3. Abre os ficheiros `.nam` no teu leitor de NAM.
 
-Um `.txm` tem de ser importado primeiro no TONEX. Depois abre a janela do TONEX a partir do programa,
+O programa só mostra os ficheiros que abres, não os sons que já estão dentro do TONEX.
+
+Um `.txm` só pode ser lido pelo próprio TONEX: importa-o lá, abre a janela do TONEX a partir do programa,
 escolhe o som e grava.
 
 ## Limites
@@ -41,6 +43,9 @@ Com o [Rust](https://rustup.rs) instalado: `cargo run`. Os testes correm com `ca
 Converts TONEX captures to `.nam` files for Neural Amp Modeler players. It hosts your installed TONEX
 VST3, turns its effects off, plays a test signal through each sound and trains a standard NAM WaveNet on
 the result. It does not read or decrypt the contents of TONEX files.
+
+Open `.txp` files or a folder of them; the app does not list the sounds already inside TONEX. A `.txm`
+can only be loaded by TONEX itself: import it there, then record it through the TONEX window the app opens.
 
 You need Windows, a licensed TONEX install, and NAM's official `input.wav` test signal, which is not
 included: get it through the

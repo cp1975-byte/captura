@@ -363,7 +363,7 @@ mod tests {
         assert!(splice(&state, b"PK\x03\x04").is_err());
     }
 
-    /// Needs TONEX: switches the effects off in `CAPTURA_PRESETS` (names or files separated by `;`) and
+    /// Needs TONEX: switches the effects off in `CAPTURA_PRESETS` (files separated by `;`) and
     /// listens to what is left. The sound is saved in `CAPTURA_OUT` when that is set; with `CAPTURA_VISIBLE`
     /// TONEX's window is shown as it is to the person.
     #[test]
@@ -372,10 +372,8 @@ mod tests {
         let stop = AtomicBool::new(false);
         let s = crate::signal::make(crate::signal::find_official().as_deref());
         let mut link = Link::open_with(Path::new("target/debug/captura.exe"), &crate::library::plugin().unwrap(), std::env::var("CAPTURA_VISIBLE").is_err(), &stop).unwrap();
-        let library = crate::library::presets();
         let mut wrong = 0;
-        for name in std::env::var("CAPTURA_PRESETS").unwrap().split(';') {
-            let path = library.iter().find(|p| p.name == name).map_or(PathBuf::from(name), |p| p.path.clone());
+        for path in std::env::var("CAPTURA_PRESETS").unwrap().split(';').map(PathBuf::from) {
             link.load(&path, &stop).unwrap();
             let off = link.effects_off(&stop);
             let (l, r) = link.play(&s.all, &stop, &mut |_| {}).unwrap();
@@ -391,33 +389,5 @@ mod tests {
             wrong += (off != Ok(true)) as usize;
         }
         assert_eq!(wrong, 0);
-    }
-    /// Needs TONEX: how many presets carry effects, and whether both preset folders sound alike.
-    #[test]
-    #[ignore]
-    fn survey() {
-        let stop = AtomicBool::new(false);
-        let s = crate::signal::make(crate::signal::find_official().as_deref());
-        let mut link = Link::open_with(Path::new("target/debug/captura.exe"), &crate::library::plugin().unwrap(), true, &stop).unwrap();
-        let all = crate::library::presets();
-        for (i, p) in all.iter().step_by(all.len() / 24).enumerate() {
-            link.load(&p.path, &stop).unwrap();
-            let (l, r) = link.play(&s.all, &stop, &mut |_| {}).unwrap();
-            let h = match crate::signal::listen(&s, &l, &r) {
-                Ok(h) => h,
-                Err(e) => {
-                    println!("{:24} {e}", p.name);
-                    continue;
-                }
-            };
-            let mut same = String::new();
-            let old = crate::library::documents().join("IK Multimedia/TONEX/Backup/Presets").join(p.path.file_name().unwrap());
-            if i < 8 && old.exists() {
-                link.load(&old, &stop).unwrap();
-                let (l2, _) = link.play(&s.all, &stop, &mut |_| {}).unwrap();
-                same = format!("difference to the other folder {:.6}", crate::net::esr(&l2[s.test.clone()], &l[s.test.clone()]));
-            }
-            println!("{:24} {:20} echo {:5} moving {:5} stereo {:5} {same}", p.name, p.kind, h.echo, h.moving, h.stereo);
-        }
     }
 }
